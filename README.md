@@ -5,6 +5,22 @@ Author: Chaitra ([@vchaitrad](https://github.com/vchaitrad))
 
 ---
 
+## Overview
+
+The repository has two parts.
+
+| Part | What it is | Status |
+|---|---|---|
+| A. Scheduling experiments | A Python dispatcher submits real Kubernetes Jobs and compares ordering policies | Run; results in section 6 |
+| B. Extended prototype | Learned runtime quantiles, admission control, node capacity check, retry queue and a dashboard | Built and partly tested; see section 7 |
+
+RFDS in Part A and Part B are **different ordering rules**, so their results must not be mixed.
+
+**Headline result (Part A):** RFDS met 34 of 60 deadlines; FCFS 25, EDF 26, LST 27.
+**Also note:** in a separate trace-replay comparison RFDS did **worst** (section 7.3).
+
+---
+
 ## 1. Aim
 
 Implement, on a real Kubernetes cluster, a deadline-aware scheduling approach for competing batch jobs from multiple tenants, and compare it with FCFS, EDF and Least Slack Time (LST) on:
@@ -166,52 +182,112 @@ Jain's index is computed over the two tenants' deadline-met rates (1.0 = equal t
 
 ---
 
-## 7. Graphs
+### 6.6 Graphs (Part A)
 
 All graphs are generated from the result files by `make_graphs.py`.
 
-### Experiment 1: Baseline vs EDF
+#### Experiment 1: Baseline vs EDF
 ![Experiment 1](1_exp1_baseline_vs_edf.png)
 
-### Deadlines met per policy
+#### Deadlines met per policy
 ![Deadlines met](2_deadlines_met.png)
 
-### Per-seed results
+#### Per-seed results
 ![Per seed](3_per_seed.png)
 
-### Per-tenant deadline-met rate
+#### Per-tenant deadline-met rate
 ![Tenant rates](4_tenant_rates.png)
 
-### Jain's fairness index
+#### Jain's fairness index
 ![Jain](5_jain_fairness.png)
 
 The y-axis starts at 0.95, so the gaps look bigger than they are. All policies are between 0.963 and 0.999.
 
-### Ablation
+#### Ablation
 ![Ablation](6_ablation.png)
 
-### Deadline satisfaction vs fairness
+#### Deadline satisfaction vs fairness
 ![Trade-off](7_tradeoff.png)
+
+---
+
+## 7. Part B: extended prototype
+
+### 7.1 Components
+
+| File | What it does |
+|---|---|
+| `models/train_runtime_quantiles.py` | Trains P50, P80 and P90 gradient-boosting quantile models on a 200k-row sample (Alibaba batch trace) |
+| `models/alibaba_quantile_predictor.py` | Loads the trained models and predicts runtime quantiles |
+| `models/runtime_predictor.py` | Simple history-based median/P80/P90 estimator |
+| `admission.py` | REJECT if P50 exceeds deadline slack; DEFER if resources are short; otherwise ADMIT with a risk label from P90 |
+| `rfds_integrated.py` | Orders jobs by tenant dominant share, then slack, then applies admission |
+| `rfds_node_capacity.py` | Checks free CPU and memory on each node |
+| `rfds_k8s_dispatch.py`, `rfds_k8s_lifecycle.py`, `rfds_concurrent_dispatch.py`, `rfds_k8s_retry_dispatch.py` | Submit and track Jobs in the `rfds-validation` namespace |
+| `rfds_demo.py` | Streamlit dashboard |
+
+The risk label is reported but is not used to order jobs.
+
+### 7.2 Runtime predictor (held-out test set, 39,936 rows)
+
+| Quantile | Observed coverage | Pinball loss | Baseline pinball loss | Improvement | MAE (s) |
+|---|---|---|---|---|---|
+| P50 | 0.498 | 33.00 | 37.34 | 11.6% | 66.0 |
+| P80 | 0.799 | 41.57 | 53.55 | 22.4% | 89.7 |
+| P90 | 0.898 | 36.22 | 50.34 | 28.0% | 156.7 |
+
+Coverage is close to the target on trace data. It **does not transfer to the local test jobs**: jobs that actually ran 10, 30 and 60 s all received the same prediction (P50 3.4 s, P90 19.3 s), because their input features were identical.
+
+![Predictor](9_predictor.png)
+
+### 7.3 Trace-replay comparison (102 jobs)
+
+| Policy | Deadline misses | Miss ratio | Avg completion (s) | P90 completion (s) | Jain |
+|---|---|---|---|---|---|
+| FCFS | 71 | 0.696 | 40.8 | 81 | 0.997 |
+| EDF | 72 | 0.706 | 28.9 | 87 | 0.997 |
+| LST | 72 | 0.706 | 30.5 | 83 | 0.997 |
+| RFDS | 83 | **0.814** | 29.3 | 82 | 0.997 |
+
+RFDS missed the most deadlines here. The script that produced `results/policy_comparison_trace_replay.csv` is not in this repository, so the cause cannot yet be checked.
+
+![Trace replay](8_trace_replay.png)
+
+### 7.4 Kubernetes retry test
+
+6 jobs submitted, 5 completed, 1 failed (a deliberately simulated failure), 4 admitted on retry, 0 left pending and 0 unreleased reservations. Log: `evidence/terminal/retry-test-results.txt`.
+
+### 7.5 Run it
+
+```bash
+pip install numpy pandas scikit-learn joblib kubernetes streamlit matplotlib
+kubectl create namespace rfds-validation
+python3 rfds_k8s_retry_dispatch.py
+python3 rfds_capacity_check.py
+python3 rfds_fairness_check.py
+streamlit run rfds_demo.py
+```
+
+Run from the repository root. If the `.joblib` models fail to load, use the scikit-learn version that trained them or retrain with `python3 models/train_runtime_quantiles.py`.
 
 ---
 
 ## 8. Limitations
 
-- Small sample: 5 seeds, 60 jobs per policy. The differences (34 vs 32 vs 30) show a trend, not statistical significance. No confidence intervals or tests were run.
-- Real-cluster timing noise: container start and image pulls shift finish times by a second or two between runs.
-- Synthetic `sleep` jobs with generated deadlines and tenant labels, not production data.
-- Small 4-node kind cluster in one VM, with two tenants. Jain's index stays high for every policy (0.96 to 0.999), so fairness differences are modest.
-- The `risk` variant takes its percentile from the same distribution that generates the actual runtimes. It is an assumed known distribution, not a learned predictor.
-- All jobs request the same CPU and memory, so multi-resource awareness was not tested.
-- The dispatcher orders submissions outside Kubernetes. It is not a custom kube-scheduler plugin.
+- Part A uses 5 seeds (60 jobs per policy) with no statistical tests, so differences show a trend only.
+- Workloads, deadlines and tenant labels are synthetic; Part A jobs only run `sleep`.
+- All Part A jobs request the same CPU and memory, so multi-resource scheduling is not evaluated.
+- The `risk` variant assumes the runtime distribution is known; it does not use the learned models.
+- Part B predictions do not match local job runtimes (7.2), and RFDS was worst in trace replay (7.3).
+- Ordering happens in Python outside Kubernetes. This is not a custom kube-scheduler plugin.
 
 ## 9. Future work
 
-- Admission control (admit, defer, reject) and its ablation
-- A learned runtime predictor with uncertainty (quantile regression or gradient boosting)
-- Waiting time, CPU/memory utilisation and scheduling overhead metrics; CPU-only vs CPU+memory ablation
-- More seeds, more tenants, statistical tests, comparison with a published baseline such as COSPiS
-- Implementation as a Kubernetes scheduler plugin
+- Calibrate the runtime predictor on Kubernetes measurements (`validation/kubernetes_cpu_extended.csv`)
+- Investigate the trace-replay result and add its script
+- Ablation of admission control; CPU-only vs CPU + memory
+- Waiting time, utilisation and overhead metrics; more seeds and statistical tests; COSPiS comparison
+- A Kubernetes scheduler plugin
 
 ---
 
@@ -228,12 +304,29 @@ The y-axis starts at 0.95, so the gaps look bigger than they are. All policies a
 | `hard_results.txt`, `rfds_results.txt`, `ablation_results.txt`, `risk_results.txt` | Raw run logs |
 | `summary.py`, `summary.txt` | Computes deadlines met, per-tenant rates and Jain's index |
 | `make_graphs.py`, `1_...png` to `7_...png` | Generates and stores the 7 result graphs |
+| `admission.py`, `rfds_*.py`, `models/` | Part B (section 7) |
+| `data/` | 200k-row runtime sample |
+| `validation/`, `results/` | Model evaluation, calibration measurements and policy comparisons |
+| `evidence/terminal/` | Screenshots and logs |
 
 ---
 
 ## 11. Screenshots
 
-Terminal screenshots of the runs will be added after the next lab session.
+### Project structure
+![Project structure](evidence/terminal/01-project-structure.png)
+
+### Model validation
+![Model validation](evidence/terminal/02-model-validation.png)
+
+### Experiment results
+![Experiment results](evidence/terminal/03-experiment-results.png)
+
+### Kubernetes status
+![Kubernetes status](evidence/terminal/04-kubernetes-status.png)
+
+### Retry results
+![Retry results](evidence/terminal/05-retry-results.png)
 
 ---
 
