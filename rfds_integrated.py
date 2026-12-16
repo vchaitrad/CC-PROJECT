@@ -59,11 +59,41 @@ class RFDSScheduler:
                 "job": job,
                 "pred": self.predict(job),
                 "slack": float(job["deadline"]) - float(now),
-                "fairness": self.fairness_share(job["tenant"])
+                "fairness": self.fairness_share(job["tenant"]),
             })
 
+        # Combined fairness and deadline urgency priority
+        max_fairness = max(
+            (item["fairness"] for item in candidates),
+            default=0.0
+        )
+
+        for item in candidates:
+            slack = item["slack"]
+            p90 = item["pred"][90]
+
+            # Normalize tenant dominant resource share
+            fairness_norm = (
+                item["fairness"] / max_fairness
+                if max_fairness > 0 else 0.0
+            )
+
+            # P90-based deadline urgency (bounded between 0 and 1)
+            if slack <= 0:
+                deadline_urgency = 1.0
+            else:
+                deadline_urgency = min(1.0, max(0.0, p90 / slack))
+
+            # Lower score is scheduled first
+            item["priority_score"] = (
+                0.5 * fairness_norm
+                + 0.5 * (1.0 - deadline_urgency)
+            )
+
+            item["deadline_urgency"] = deadline_urgency
+
         candidates.sort(key=lambda x: (
-            x["fairness"], x["slack"], x["index"]
+            x["priority_score"], x["index"]
         ))
 
         results = []
@@ -97,7 +127,9 @@ class RFDSScheduler:
                 "decision": decision.decision,
                 "reason": decision.reason,
                 "slack": decision.slack,
-                "fairness": self.fairness_share(job["tenant"])
+                "fairness": self.fairness_share(job["tenant"]),
+                "priority_score": item["priority_score"],
+                "deadline_urgency": item["deadline_urgency"],
             }
 
             results.append((item["index"], result))
