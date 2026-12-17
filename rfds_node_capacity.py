@@ -60,25 +60,47 @@ class NodeCapacityChecker:
                 if pod.status.phase in ("Succeeded", "Failed"):
                     continue
 
-                for container in pod.spec.containers or []:
-                    requests = (container.resources.requests or {}) if container.resources else {}
-                    cpu_used += self.cpu_millicores(requests.get("cpu", "0"))
-                    mem_used += self.memory_mib(requests.get("memory", "0"))
+                # Sum regular application-container requests per pod.
+                app_cpu = 0.0
+                app_mem = 0.0
 
-                # Include init-container requests conservatively.
+                for container in pod.spec.containers or []:
+                    requests = (
+                        container.resources.requests or {}
+                    ) if container.resources else {}
+                    app_cpu += self.cpu_millicores(
+                        requests.get("cpu", "0")
+                    )
+                    app_mem += self.memory_mib(
+                        requests.get("memory", "0")
+                    )
+
+                # Traditional init containers run sequentially.
+                # Use the maximum init request per resource, then compare
+                # it with the sum of regular application-container requests.
+                init_cpu = 0.0
+                init_mem = 0.0
+
                 for container in pod.spec.init_containers or []:
-                    requests = (container.resources.requests or {}) if container.resources else {}
-                    cpu_used = max(
-                        cpu_used,
+                    requests = (
+                        container.resources.requests or {}
+                    ) if container.resources else {}
+                    init_cpu = max(
+                        init_cpu,
                         self.cpu_millicores(requests.get("cpu", "0"))
                     )
-                    mem_used = max(
-                        mem_used,
+                    init_mem = max(
+                        init_mem,
                         self.memory_mib(requests.get("memory", "0"))
                     )
 
+                cpu_used += max(app_cpu, init_cpu)
+                mem_used += max(app_mem, init_mem)
+
             snapshot.append({
                 "node": node.metadata.name,
+                "cpu_total": cpu_total,
+                "mem_total": mem_total,
                 "cpu_free": max(0, cpu_total - cpu_used),
                 "mem_free": max(0, mem_total - mem_used),
             })
@@ -86,14 +108,31 @@ class NodeCapacityChecker:
         return snapshot
 
     def can_fit(self, cpu_m, memory_mib):
+        """Choose the feasible node with the minimum residual imbalance score."""
         snapshot = self.node_snapshot()
+        feasible = []
 
         for node in snapshot:
             if (node["cpu_free"] >= cpu_m
                     and node["mem_free"] >= memory_mib):
-                return True, node["node"], snapshot
+                cpu_total = node["cpu_total"]
+                mem_total = node["mem_total"]
 
-        return False, None, snapshot
+                if cpu_total <= 0 or mem_total <= 0:
+                    continue
+
+                cpu_residual = (node["cpu_free"] - cpu_m) / cpu_total
+                mem_residual = (node["mem_free"] - memory_mib) / mem_total
+
+                # Equation (6), as written in the research document.
+                score = cpu_residual - mem_residual
+                feasible.append((score, node["node"]))
+
+        if not feasible:
+            return False, None, snapshot
+
+        _, selected_node = min(feasible, key=lambda item: item[0])
+        return True, selected_node, snapshot
 
 
 if __name__ == "__main__":

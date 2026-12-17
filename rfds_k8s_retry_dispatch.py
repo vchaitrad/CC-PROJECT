@@ -15,7 +15,7 @@ JOB_TIMEOUT = 180
 MAX_RETRIES = 20
 
 
-def make_job(job, batch_id):
+def make_job(job, batch_id, node_name):
     cpu = int(job["plan_cpu"])
     memory = int(round(job["plan_mem"] * 1024))
 
@@ -55,6 +55,7 @@ def make_job(job, batch_id):
             template=client.V1PodTemplateSpec(
                 spec=client.V1PodSpec(
                     restart_policy="Never",
+                    node_name=node_name,
                     containers=[container]
                 )
             )
@@ -122,13 +123,13 @@ def main():
             released.add(name)
             print("RELEASED:", name)
 
-    def submit(job):
+    def submit(job, node_name):
         nonlocal submitted
         name = job["job_id"]
 
         try:
             api.create_namespaced_job(
-                NAMESPACE, make_job(job, batch_id)
+                NAMESPACE, make_job(job, batch_id, node_name)
             )
             running[name] = job
             submitted += 1
@@ -162,7 +163,7 @@ def main():
             )
             if fits:
                 print("NODE FIT:", job["job_id"], "->", node_name)
-                submit(job)
+                submit(job, node_name)
             else:
                 print("NODE CAPACITY WAIT:", job["job_id"])
                 node_waiting[job["job_id"]] = job
@@ -207,7 +208,7 @@ def main():
                 if fits:
                     del running[key]
                     print("NODE FIT:", job["job_id"], "->", node_name)
-                    submit(job)
+                    submit(job, node_name)
                 else:
                     del running[key]
                     node_waiting[job["job_id"]] = job
@@ -228,7 +229,7 @@ def main():
             if fits:
                 del node_waiting[name]
                 print("NODE CAPACITY AVAILABLE:", name, "->", node_name)
-                submit(job)
+                submit(job, node_name)
 
         # Retry only after a confirmed resource release.
         if released_this_cycle:
@@ -267,7 +268,7 @@ def main():
                         job["job_id"],
                         "attempt", attempts[job["job_id"]]
                     )
-                    submit(job)
+                    submit(job, node_name)
                 elif attempts[job["job_id"]] < MAX_RETRIES:
                     pending.append(job)
                 else:
