@@ -8,6 +8,7 @@ from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
 from rfds_integrated import RFDSScheduler
+from rfds_node_capacity import NodeCapacityChecker
 
 NAMESPACE = "rfds-validation"
 MAX_CONCURRENT = 3
@@ -28,7 +29,7 @@ def make_jobs():
     } for i in range(6)]
 
 
-def make_k8s_job(job):
+def make_k8s_job(job, selected_node=None):
     cpu = int(job["plan_cpu"])
     memory_mi = int(round(job["plan_mem"] * 1024))
 
@@ -68,7 +69,11 @@ def make_k8s_job(job):
                 ),
                 spec=client.V1PodSpec(
                     restart_policy="Never",
-                    containers=[container]
+                    containers=[container],
+                    node_selector=(
+                        {"kubernetes.io/hostname": selected_node}
+                        if selected_node else None
+                    )
                 )
             )
         )
@@ -100,6 +105,7 @@ def main():
     core = client.CoreV1Api()
 
     scheduler = RFDSScheduler()
+    node_checker = NodeCapacityChecker()
     pending = make_jobs()
 
     # Each entry stores the job and its own submission time.
@@ -300,6 +306,26 @@ def main():
                 ))
 
                 job = pending[0]
+
+                feasible = node_checker.feasible_nodes(
+                    job["plan_cpu"],
+                    int(round(job["plan_mem"] * 1024))
+                )
+
+                if not feasible:
+                    deferred += 1
+                    print(
+                        job["job_id"],
+                        "DEFER: no feasible node has sufficient capacity"
+                    )
+                    break
+
+                selected = min(
+                    feasible,
+                    key=lambda node: (node["eq6_score"], node["node"])
+                )
+                job["selected_node"] = selected["node"]
+
                 results, admitted = scheduler.schedule([job])
                 result = results[0]
 
@@ -319,7 +345,7 @@ def main():
 
                 try:
                     created_job = batch.create_namespaced_job(
-                        NAMESPACE, make_k8s_job(job)
+                        NAMESPACE, make_k8s_job(job, job['selected_node'])
                     )
                 except ApiException as exc:
                     # Release only when the API confirms creation did not occur.
@@ -346,7 +372,9 @@ def main():
                 print(
                     name, "SUBMITTED",
                     "| tenant:", job["tenant"],
-                    "| risk:", result["risk"]
+                    "| risk:", result["risk"],
+                    "| Eq6 node:", job["selected_node"],
+                    "| Eq6 score:", round(selected["eq6_score"], 4)
                 )
 
             if pending or running:

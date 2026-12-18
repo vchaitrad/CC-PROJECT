@@ -135,6 +135,37 @@ class NodeCapacityChecker:
         return True, selected_node, snapshot
 
 
+    def feasible_nodes(self, cpu_m, memory_mib):
+        """Return every Ready node that can fit the requested resources."""
+        snapshot = self.node_snapshot()
+        feasible = []
+
+        for node in snapshot:
+            cpu_total = float(node["cpu_total"])
+            mem_total = float(node["mem_total"])
+
+            if cpu_total <= 0 or mem_total <= 0:
+                continue
+
+            if (
+                float(node["cpu_free"]) >= float(cpu_m)
+                and float(node["mem_free"]) >= float(memory_mib)
+            ):
+                cpu_residual = (
+                    float(node["cpu_free"]) - float(cpu_m)
+                ) / cpu_total
+                mem_residual = (
+                    float(node["mem_free"]) - float(memory_mib)
+                ) / mem_total
+
+                feasible.append({
+                    **node,
+                    "eq6_score": cpu_residual - mem_residual,
+                })
+
+        return feasible
+
+
 if __name__ == "__main__":
     checker = NodeCapacityChecker()
     for node in checker.node_snapshot():
