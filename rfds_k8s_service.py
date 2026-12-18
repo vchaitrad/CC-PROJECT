@@ -13,7 +13,7 @@ def get_batch_api():
     return client.BatchV1Api()
 
 
-def make_job(job):
+def make_job(job, selected_node=None):
     cpu = int(job["plan_cpu"])
     memory = int(round(job["plan_mem"] * 1024))
     name = job["job_id"]
@@ -54,18 +54,22 @@ def make_job(job):
                 ),
                 spec=client.V1PodSpec(
                     restart_policy="Never",
-                    containers=[container]
+                    containers=[container],
+                    node_selector=(
+                        {"kubernetes.io/hostname": selected_node}
+                        if selected_node else None
+                    )
                 )
             )
         )
     )
 
 
-def submit_job(job):
+def submit_job(job, selected_node=None):
     api = get_batch_api()
     return api.create_namespaced_job(
         namespace=NAMESPACE,
-        body=make_job(job)
+        body=make_job(job, selected_node)
     )
 
 

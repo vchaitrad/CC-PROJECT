@@ -99,9 +99,7 @@ def main():
     def release_once(job):
         name = job["job_id"]
         if name not in released:
-            scheduler.release_usage(
-                job["tenant"], job["plan_cpu"], job["plan_mem"]
-            )
+            scheduler.release_reservation(name)
             released.add(name)
             print("Reservation released:", name)
 

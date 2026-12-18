@@ -1,0 +1,2 @@
+mode,jobs,submitted,completed,failed,deferred,rejected,deadlines_met,dsr,jain,mean_execution_seconds
+cpu+memory,6,6,6,0,0,0,6,1.0,1.0,9.8333

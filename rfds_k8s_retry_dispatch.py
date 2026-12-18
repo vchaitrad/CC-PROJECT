@@ -1,6 +1,16 @@
+"""Kubernetes retry validation with job-scoped reservations and Eq (6).
+
+Exercises admission, deferral, node capacity waiting, retry and cleanup.
+All reservations are keyed by job_id and released idempotently.
+"""
+
+import argparse
+import csv
 import time
 import uuid
 from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
 
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
@@ -11,21 +21,49 @@ from rfds_node_capacity import NodeCapacityChecker
 NAMESPACE = "rfds-validation"
 MAX_CONCURRENT = 3
 POLL_SECONDS = 1
-JOB_TIMEOUT = 180
-MAX_RETRIES = 20
+JOB_TIMEOUT = 120
+MAX_RETRIES = 3
+NO_PROGRESS_SECONDS = 120
+RETRY_LOG = Path("results/k8s_retry_telemetry.csv")
+FIELDS = [
+    "run_id", "job_id", "tenant", "attempt", "event", "node",
+    "reason", "timestamp"
+]
+
+
+def log(run_id, job_id, tenant, attempt, event, node="", reason=""):
+    RETRY_LOG.parent.mkdir(parents=True, exist_ok=True)
+    header = not RETRY_LOG.exists()
+    with RETRY_LOG.open("a", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FIELDS)
+        if header:
+            writer.writeheader()
+        writer.writerow({
+            "run_id": run_id,
+            "job_id": job_id,
+            "tenant": tenant,
+            "attempt": attempt,
+            "event": event,
+            "node": node,
+            "reason": reason,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        })
 
 
 def make_job(job, batch_id, node_name):
     cpu = int(job["plan_cpu"])
     memory = int(round(job["plan_mem"] * 1024))
+    units = int(job.get("work_units", 100_000))
 
     command = (
         ["python", "-c", "raise SystemExit(1)"]
         if job.get("simulate_failure")
         else [
             "python", "-c",
-            "import hashlib; x=b'x'; "
-            "[(hashlib.sha256(x).digest()) for _ in range(10000)]"
+            "import hashlib\n"
+            f"d=b'rfds'\n"
+            f"for i in range({units}):\n"
+            "    d=hashlib.sha256(d+i.to_bytes(4,'little')).digest()\n"
         ]
     )
 
@@ -46,17 +84,27 @@ def make_job(job, batch_id, node_name):
             namespace=NAMESPACE,
             labels={
                 "managed-by": "rfds",
-                "rfds-batch": batch_id
+                "rfds-batch": batch_id,
+                "rfds-tenant": job["tenant"].lower()
             }
         ),
         spec=client.V1JobSpec(
             backoff_limit=0,
             active_deadline_seconds=JOB_TIMEOUT,
             template=client.V1PodTemplateSpec(
+                metadata=client.V1ObjectMeta(
+                    labels={
+                        "app": "rfds",
+                        "rfds-job-id": job["job_id"]
+                    }
+                ),
                 spec=client.V1PodSpec(
                     restart_policy="Never",
-                    node_name=node_name,
-                    containers=[container]
+                    containers=[container],
+                    node_selector=(
+                        {"kubernetes.io/hostname": node_name}
+                        if node_name else None
+                    )
                 )
             )
         )
@@ -66,7 +114,6 @@ def make_job(job, batch_id, node_name):
 def terminal_status(api, name):
     current = api.read_namespaced_job(name, NAMESPACE)
     status = current.status
-
     if (status.succeeded or 0) > 0:
         return "COMPLETE"
     if (status.failed or 0) > 0:
@@ -75,14 +122,21 @@ def terminal_status(api, name):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=12)
+    parser.add_argument("--work-units", type=int, default=100_000)
+    parser.add_argument("--max-retries", type=int, default=MAX_RETRIES)
+    args = parser.parse_args()
+
     config.load_kube_config()
-    api = client.BatchV1Api()
-    node_checker = NodeCapacityChecker()
-
-    # Deliberately constrained to exercise DEFER and retry.
-    scheduler = RFDSScheduler(cpu_capacity=400, mem_capacity=1.0)
-
+    batch = client.BatchV1Api()
+    run_id = f"retry-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:4]}"
     batch_id = uuid.uuid4().hex[:8]
+
+    # Deliberately constrained capacity exercises DEFER and retry.
+    scheduler = RFDSScheduler(cpu_capacity=400, mem_capacity=1.0)
+    node_checker = NodeCapacityChecker()
 
     jobs = [{
         "job_id": f"rfds-retry-{batch_id}-{i}",
@@ -92,20 +146,19 @@ def main():
         "plan_cpu": 100,
         "plan_mem": 0.39,
         "deadline": 300,
-        "simulate_failure": i == 5
-    } for i in range(6)]
+        "work_units": args.work_units,
+        "simulate_failure": i == args.jobs - 1
+    } for i in range(args.jobs)]
 
     results, initially_admitted = scheduler.schedule(jobs)
+    decision_by_id = {r["job_id"]: r for r in results}
 
     pending = deque(
         j for j in jobs
-        if next(r for r in results if r["job_id"] == j["job_id"])
-        ["decision"] == "DEFER"
+        if decision_by_id[j["job_id"]]["decision"] == "DEFER"
     )
-
     running = {}
     node_waiting = {}
-    released = set()
     attempts = {j["job_id"]: 0 for j in jobs}
 
     submitted = 0
@@ -114,173 +167,170 @@ def main():
     retry_admitted = 0
     retry_exhausted = 0
 
-    def release_once(job):
+    def release(job):
         name = job["job_id"]
-        if name not in released:
-            scheduler.release_usage(
-                job["tenant"], job["plan_cpu"], job["plan_mem"]
-            )
-            released.add(name)
-            print("RELEASED:", name)
+        scheduler.release_reservation(name)
+        node_checker.release(name)
 
     def submit(job, node_name):
         nonlocal submitted
         name = job["job_id"]
-
         try:
-            api.create_namespaced_job(
+            batch.create_namespaced_job(
                 NAMESPACE, make_job(job, batch_id, node_name)
             )
-            running[name] = job
+            running[name] = {"job": job, "submitted_at": time.monotonic()}
             submitted += 1
-            print("SUBMITTED:", name)
-
+            log(run_id, name, job["tenant"], attempts[name],
+                "SUBMITTED", node_name)
+            return True
         except ApiException as exc:
             try:
-                api.read_namespaced_job(name, NAMESPACE)
+                batch.read_namespaced_job(name, NAMESPACE)
             except ApiException as check:
                 if check.status == 404:
-                    release_once(job)
-                    print("CREATE FAILED:", name, exc.reason)
-                    return
+                    release(job)
+                    log(run_id, name, job["tenant"], attempts[name],
+                        "CREATE_FAILED", reason=exc.reason)
+                    return False
             raise RuntimeError(
-                f"Job creation uncertain; reservation retained: {name}"
+                f"Job creation uncertain; reservations retained: {name}"
             ) from exc
 
-    print("Batch:", batch_id)
+    def place(job, reason):
+        name = job["job_id"]
+        node, _, _ = node_checker.select_and_reserve(
+            name, job["plan_cpu"], int(round(job["plan_mem"] * 1024))
+        )
+        if node is None:
+            node_waiting[name] = job
+            log(run_id, name, job["tenant"], attempts[name],
+                "NODE_WAIT", reason=reason)
+            return False
+        log(run_id, name, job["tenant"], attempts[name], reason, node)
+        return submit(job, node)
+
+    print("Batch:", batch_id, "| run:", run_id)
     print("Initial ADMIT:", len(initially_admitted))
     print("Initial DEFER:", len(pending))
 
-    # Initially admitted jobs already have reservations.
     for result in initially_admitted:
-        job = next(
-            j for j in jobs if j["job_id"] == result["job_id"]
-        )
+        job = next(j for j in jobs if j["job_id"] == result["job_id"])
         if len(running) < MAX_CONCURRENT:
-            fits, node_name, _ = node_checker.can_fit(
-                int(job["plan_cpu"]),
-                int(round(job["plan_mem"] * 1024))
-            )
-            if fits:
-                print("NODE FIT:", job["job_id"], "->", node_name)
-                submit(job, node_name)
-            else:
-                print("NODE CAPACITY WAIT:", job["job_id"])
-                node_waiting[job["job_id"]] = job
+            place(job, "INITIAL_SUBMIT")
         else:
-            running[f"reserved:{job['job_id']}"] = job
+            node_waiting[job["job_id"]] = job
 
-    while pending or running or node_waiting:
-        released_this_cycle = False
+    last_progress = time.monotonic()
 
-        # Poll submitted Kubernetes jobs.
-        for name, job in list(running.items()):
-            if name.startswith("reserved:"):
-                continue
+    try:
+        while pending or running or node_waiting:
+            progress = False
 
-            state = terminal_status(api, name)
+            for name, entry in list(running.items()):
+                job = entry["job"]
+                try:
+                    state = terminal_status(batch, name)
+                except ApiException as exc:
+                    if exc.status != 404:
+                        raise
+                    state = "FAILED"
 
-            if state:
-                print(name, state)
+                if state is None:
+                    if time.monotonic() - entry["submitted_at"] > JOB_TIMEOUT:
+                        try:
+                            batch.delete_namespaced_job(
+                                name, NAMESPACE,
+                                propagation_policy="Foreground"
+                            )
+                        except ApiException as exc:
+                            if exc.status != 404:
+                                raise
+                        entry["submitted_at"] = time.monotonic() - JOB_TIMEOUT
+                    continue
+
+                release(job)
+                del running[name]
+                progress = True
+                log(run_id, name, job["tenant"], attempts[name], state)
 
                 if state == "COMPLETE":
                     completed += 1
                 else:
                     failed += 1
+                    if (
+                        not job.get("simulate_failure")
+                        and attempts[name] < args.max_retries
+                    ):
+                        pending.append(job)
+                    else:
+                        retry_exhausted += 1
 
-                release_once(job)
-                released_this_cycle = True
-                del running[name]
-
-        # Submit already-reserved jobs when a slot becomes free.
-        for key, job in list(running.items()):
-            active_count = sum(
-                1 for k in running if not k.startswith("reserved:")
-            )
-            if active_count >= MAX_CONCURRENT:
-                break
-
-            if key.startswith("reserved:"):
-                fits, node_name, _ = node_checker.can_fit(
-                    int(job["plan_cpu"]),
-                    int(round(job["plan_mem"] * 1024))
-                )
-                if fits:
-                    del running[key]
-                    print("NODE FIT:", job["job_id"], "->", node_name)
-                    submit(job, node_name)
-                else:
-                    del running[key]
-                    node_waiting[job["job_id"]] = job
-                    print("NODE CAPACITY WAIT:", job["job_id"])
-
-        # Recheck jobs already admitted by RFDS but waiting for node capacity.
-        for name, job in list(node_waiting.items()):
-            active_count = sum(
-                1 for k in running if not k.startswith("reserved:")
-            )
-            if active_count >= MAX_CONCURRENT:
-                break
-
-            fits, node_name, _ = node_checker.can_fit(
-                int(job["plan_cpu"]),
-                int(round(job["plan_mem"] * 1024))
-            )
-            if fits:
-                del node_waiting[name]
-                print("NODE CAPACITY AVAILABLE:", name, "->", node_name)
-                submit(job, node_name)
-
-        # Retry only after a confirmed resource release.
-        if released_this_cycle:
-            pending_count = len(pending)
-
-            for _ in range(pending_count):
-                if not pending:
-                    break
-
-                active_count = sum(
-                    1 for k in running if not k.startswith("reserved:")
-                )
+            active_count = len(running)
+            for name, job in list(node_waiting.items()):
                 if active_count >= MAX_CONCURRENT:
                     break
+                if place(job, "NODE_AVAILABLE"):
+                    active_count += 1
+                    progress = True
+                    del node_waiting[name]
 
+            while pending and active_count < MAX_CONCURRENT:
                 job = pending.popleft()
+                name = job["job_id"]
 
-                fits, node_name, _ = node_checker.can_fit(
-                    int(job["plan_cpu"]),
-                    int(round(job["plan_mem"] * 1024))
-                )
-                if not fits:
-                    print("NODE CAPACITY DEFER:", job["job_id"])
-                    pending.appendleft(job)
-                    break
-
-                attempts[job["job_id"]] += 1
-                print("NODE FIT:", job["job_id"], "->", node_name)
-
-                _, admitted = scheduler.schedule([job])
-
-                if admitted:
+                if not scheduler.has_reservation(name):
+                    _, admitted = scheduler.schedule([job])
+                    if not admitted:
+                        # Capacity is still held by running jobs.  Wait for
+                        # a confirmed release rather than burning an attempt.
+                        pending.appendleft(job)
+                        log(run_id, name, job["tenant"], attempts[name],
+                            "RETRY_WAIT_RESOURCES")
+                        break
                     retry_admitted += 1
-                    print(
-                        "RETRY ADMITTED:",
-                        job["job_id"],
-                        "attempt", attempts[job["job_id"]]
-                    )
-                    submit(job, node_name)
-                elif attempts[job["job_id"]] < MAX_RETRIES:
-                    pending.append(job)
-                else:
+                    log(run_id, name, job["tenant"], attempts[name],
+                        "RETRY_ADMITTED")
+
+                attempts[name] += 1
+                if attempts[name] > args.max_retries:
                     retry_exhausted += 1
-                    print("RETRY LIMIT:", job["job_id"])
+                    release(job)
+                    log(run_id, name, job["tenant"], attempts[name],
+                        "RETRY_LIMIT")
+                    continue
 
-                # Don't spin on jobs that still don't fit.
-                if not admitted:
+                if place(job, "RETRY_SUBMIT"):
+                    active_count += 1
+                    progress = True
+
+            if not progress:
+                if time.monotonic() - last_progress > NO_PROGRESS_SECONDS:
+                    print("NO PROGRESS: stopping retry loop safely.")
                     break
+                time.sleep(POLL_SECONDS)
+            else:
+                last_progress = time.monotonic()
 
-        if pending or running:
-            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        print("Interrupted: deleting this batch's Jobs before release.")
+        for name in list(running):
+            try:
+                batch.delete_namespaced_job(
+                    name, NAMESPACE, propagation_policy="Foreground"
+                )
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
+        while running:
+            for name, entry in list(running.items()):
+                try:
+                    terminal_status(batch, name)
+                except ApiException:
+                    pass
+                release(entry["job"])
+                del running[name]
+        raise
 
     print("\n===== KUBERNETES RETRY RESULTS =====")
     print("Submitted:", submitted)
@@ -290,21 +340,14 @@ def main():
     print("Retry exhausted:", retry_exhausted)
     print("Pending:", len(pending))
     print("Waiting for node capacity:", len(node_waiting))
-    reserved_ids = {
-        r["job_id"] for r in initially_admitted
-    } | {
-        j["job_id"] for j in jobs
-        if attempts[j["job_id"]] > 0
-        and j["job_id"] not in {
-            r["job_id"] for r in results
-            if r["decision"] == "DEFER"
-        }
-    }
-    print("Unreleased reservations:", len(reserved_ids - released))
-    print("Tenant usage:", scheduler.tenant_usage)
+    print("Scheduler reservations:", scheduler.reservations)
+    print("Node reservations:", node_checker.reservations)
 
     assert not pending
     assert not running
+    assert not node_waiting
+    assert not scheduler.reservations
+    assert not node_checker.reservations
     assert all(
         usage["cpu"] == 0 and usage["mem"] == 0
         for usage in scheduler.tenant_usage.values()

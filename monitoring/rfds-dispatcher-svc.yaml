@@ -1,0 +1,28 @@
+---
+# Service for RFDS dispatcher metrics - points to WSL host running the dispatcher
+apiVersion: v1
+kind: Service
+metadata:
+  name: rfds-dispatcher
+  namespace: monitoring
+spec:
+  selector:
+    app: rfds-dispatcher
+  ports:
+  - port: 9091
+    targetPort: 9091
+  type: ClusterIP
+
+---
+# Endpoints for RFDS dispatcher - points to WSL host on the Kind network
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: rfds-dispatcher
+  namespace: monitoring
+subsets:
+- addresses:
+  - ip: 172.18.0.1
+  ports:
+  - port: 9091
+    name: http

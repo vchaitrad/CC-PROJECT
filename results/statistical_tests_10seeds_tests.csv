@@ -1,0 +1,7 @@
+comparison,edf_mean_dsr,fcfs_mean_dsr,lst_mean_dsr,mcnemar_b_rfds_only,mcnemar_c_baseline_only,mcnemar_p_holm_adjusted,mcnemar_p_two_sided,nofair_mean_dsr,nofeas_mean_dsr,rfds_mean_dsr,risk_mean_dsr,seeds,wilcoxon_p_one_sided,wilcoxon_p_two_sided
+rfds_vs_fcfs,,0.5583,,19,9,0.348634,0.087159,,,0.6417,,10,0.007812,0.015625
+rfds_vs_edf,0.575,,,17,9,0.505913,0.168638,,,0.6417,,10,0.109375,0.21875
+rfds_vs_lst,,,0.525,22,8,0.080624,0.016125,,,0.6417,,10,0.011719,0.023438
+rfds_vs_nofair,,,,6,11,0.664612,0.332306,0.6833,,0.6417,,10,1.0,0.0625
+rfds_vs_nofeas,,,,10,0,0.011719,0.001953,,0.5583,0.6417,,10,0.015625,0.03125
+rfds_vs_risk,,,,7,10,0.664612,0.629059,,,0.6417,0.6667,10,0.890625,0.3125

@@ -1,0 +1,2 @@
+comparison,seed,jobs,work_units,deadline_base,cpu_only_dsr,cpu_mem_dsr,cpu_only_jain,cpu_mem_jain,cpu_only_misses,cpu_mem_misses,cpu_only_mean_exec,cpu_mem_mean_exec,cpu_only_deferred,cpu_mem_deferred,cpu_only_rejected,cpu_mem_rejected
+cpu_only_vs_cpu_memory,21,6,1000000,120,1.0,1.0,1.0,1.0,0,0,8.5,9.8333,0,0,0,0

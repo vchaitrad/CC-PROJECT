@@ -1,0 +1,181 @@
+{
+  "id": null,
+  "uid": "rfds-scheduler",
+  "title": "RFDS Scheduler Dashboard",
+  "timezone": "browser",
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Jobs Submitted",
+      "gridPos": {"x": 0, "y": 0, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_jobs_submitted_total",
+          "legendFormat": "submitted"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Jobs Completed",
+      "gridPos": {"x": 3, "y": 0, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_jobs_completed_total",
+          "legendFormat": "completed"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Jobs Failed",
+      "gridPos": {"x": 6, "y": 0, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_jobs_failed_total",
+          "legendFormat": "failed"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Jobs Deferred",
+      "gridPos": {"x": 9, "y": 0, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_jobs_deferred_total",
+          "legendFormat": "deferred"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Jobs Rejected",
+      "gridPos": {"x": 12, "y": 0, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_jobs_rejected_total",
+          "legendFormat": "rejected"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Deadlines Met",
+      "gridPos": {"x": 0, "y": 3, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_deadlines_met_total",
+          "legendFormat": "met"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Deadline Misses",
+      "gridPos": {"x": 3, "y": 3, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_deadline_misses_total",
+          "legendFormat": "misses"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Running Jobs",
+      "gridPos": {"x": 6, "y": 3, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_running_jobs",
+          "legendFormat": "running"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Reserved CPU (m)",
+      "gridPos": {"x": 9, "y": 3, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_reservation_cpu_millicores",
+          "legendFormat": "cpu_m"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Reserved Mem (MiB)",
+      "gridPos": {"x": 12, "y": 3, "w": 3, "h": 3},
+      "targets": [
+        {
+          "expr": "rfds_reservation_mem_mib",
+          "legendFormat": "mem_mib"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Scheduling Latency (seconds)",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 7},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, rfds_scheduling_latency_seconds_bucket)",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.50, rfds_scheduling_latency_seconds_bucket)",
+          "legendFormat": "p50"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Execution Time (seconds)",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 7},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, rfds_execution_seconds_bucket)",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.50, rfds_execution_seconds_bucket)",
+          "legendFormat": "p50"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Deadline Satisfaction Ratio",
+      "gridPos": {"x": 0, "y": 13, "w": 12, "h": 7},
+      "targets": [
+        {
+          "expr": "rfds_deadlines_met_total / (rfds_deadlines_met_total + rfds_deadline_misses_total)",
+          "legendFormat": "DSR"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Reservation Resources",
+      "gridPos": {"x": 12, "y": 13, "w": 12, "h": 7},
+      "targets": [
+        {
+          "expr": "rfds_reservation_cpu_millicores",
+          "legendFormat": "CPU (m)"
+        },
+        {
+          "expr": "rfds_reservation_mem_mib",
+          "legendFormat": "Memory (MiB)"
+        }
+      ]
+    }
+  ],
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "15s",
+  "schemaVersion": 38,
+  "version": 1
+}

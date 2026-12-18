@@ -1,0 +1,4 @@
+evaluation_type,mae_seconds,max_ae_seconds,median_ae_seconds,n_measurements,note,observed_coverage,pinball_loss,quantile,target_coverage
+local_k8s_holdout,7.86316,48.000009,2.999991,95,Predictor trained on Alibaba trace; NOT retrained on local data.,0.378947,3.93158,P50,0.5
+local_k8s_holdout,7.806668,47.512134,3.487866,95,Predictor trained on Alibaba trace; NOT retrained on local data.,0.442105,5.642237,P80,0.8
+local_k8s_holdout,9.439054,40.389147,8.610853,95,Predictor trained on Alibaba trace; NOT retrained on local data.,0.747368,4.18887,P90,0.9

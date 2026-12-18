@@ -24,6 +24,6 @@ print("Reserved usage:", scheduler.tenant_usage)
 
 for r in admitted:
     job = next(j for j in jobs if j["job_id"] == r["job_id"])
-    scheduler.release_usage(job["tenant"], job["plan_cpu"], job["plan_mem"])
+    scheduler.release_reservation(job["job_id"])
 
 print("Usage after release:", scheduler.tenant_usage)

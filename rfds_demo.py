@@ -1,8 +1,11 @@
 import streamlit as st
 import pandas as pd
 import re
+from pathlib import Path
+
 from rfds_k8s_service import submit_job
 from rfds_integrated import RFDSScheduler
+from rfds_node_capacity import NodeCapacityChecker
 
 st.set_page_config(
     page_title="RFDS | Scheduler",
@@ -124,6 +127,9 @@ st.markdown("""
 if "scheduler" not in st.session_state:
     st.session_state.scheduler = RFDSScheduler()
 
+if "node_checker" not in st.session_state:
+    st.session_state.node_checker = NodeCapacityChecker()
+
 if "history" not in st.session_state:
     st.session_state.history = []
 
@@ -158,7 +164,10 @@ with st.sidebar:
 
     if st.button("Reset Demo", use_container_width=True):
         st.session_state.scheduler = RFDSScheduler()
+        st.session_state.node_checker = NodeCapacityChecker()
         st.session_state.history = []
+        st.session_state.k8s_jobs = []
+        st.session_state.released_jobs = set()
         st.rerun()
 
     st.caption("RFDS Research Prototype")
@@ -261,27 +270,55 @@ if submit:
     }
 
     try:
+        # Eq (6) is resolved first so Eq (3)/Eq (4) can use the actual
+        # node's measured (or explicitly zero) start delay.
+        checker = st.session_state.node_checker
+        mem_mib = int(round(job["plan_mem"] * 1024))
+        job["feasible_nodes"] = checker.feasible_nodes(
+            job["plan_cpu"], mem_mib
+        )
+        node, eq6_score, _ = checker.select_and_reserve(
+            job["job_id"], job["plan_cpu"], mem_mib
+        )
+        if node is None:
+            st.warning(
+                "DEFER: no Ready node has enough free CPU and memory. "
+                "No reservation was made."
+            )
+            st.stop()
+
+        job["selected_node"] = node
         results, admitted = scheduler.schedule([job], now=0)
         result = results[0]
+        result["eq6_node"] = node
+        result["eq6_score"] = eq6_score
         st.session_state.history.insert(0, result)
 
-        if result["decision"] == "ADMIT":
+        if result["decision"] != "ADMIT":
+            checker.release(job["job_id"])
+        else:
             try:
-                created = submit_job(job)
+                created = submit_job(job, node)
                 st.session_state.k8s_jobs.append({
                     "job_id": created.metadata.name,
                     "tenant": job["tenant"],
                     "plan_cpu": job["plan_cpu"],
                     "plan_mem": job["plan_mem"],
-                    "status": "PENDING"
+                    "status": "PENDING",
+                    "node": node,
+                    "accounting_started": False
                 })
                 st.success(
-                    f"Kubernetes Job submitted: {created.metadata.name}"
+                    f"Kubernetes Job submitted: {created.metadata.name} "
+                    f"on {node} (Eq6 score {eq6_score:.4f})"
                 )
             except Exception as exc:
+                # Creation could not be confirmed: undo both reservations.
+                scheduler.release_reservation(job["job_id"])
+                checker.release(job["job_id"])
                 st.error(
                     f"Submission could not be confirmed: {exc}. "
-                    "Check Kubernetes before retrying this Job ID."
+                    "Reservations were released; retry this Job ID."
                 )
 
         st.write("")
@@ -311,6 +348,16 @@ if submit:
             a.metric("Risk Level", result["risk"])
             b.metric("Deadline Slack", f'{result["slack"]:.1f} sec')
             c.metric("Fairness Share", f'{result["fairness"]:.3f}')
+
+            eq3 = result.get("eq3_risk_probability")
+            eq4 = result.get("eq4_slack")
+            st.caption(
+                f'Eq(3) risk={("-" if eq3 is None else f"{eq3:.3f}")} '
+                f'[{result.get("risk_source", "n/a")}] | '
+                f'Eq(4) slack={("-" if eq4 is None else f"{eq4:.1f} s")} | '
+                f'Eq(5) priority={result.get("priority_score", 0):.3f} | '
+                f'Eq(6) node={result.get("eq6_node", "-")}'
+            )
 
     except Exception as e:
         st.error(f"Scheduling error: {e}")
@@ -368,14 +415,27 @@ try:
             tracked["status"] = "PENDING"
 
         if (
+            tracked["status"] == "RUNNING"
+            and not tracked.get("accounting_started", False)
+        ):
+            scheduler.start_active_usage(
+                tracked["tenant"], tracked["plan_cpu"],
+                tracked["plan_mem"], job_id=tracked["job_id"]
+            )
+            tracked["accounting_started"] = True
+
+        if (
             tracked["status"] in ("COMPLETED", "FAILED")
             and tracked["job_id"] not in st.session_state.released_jobs
         ):
-            scheduler.release_usage(
-                tracked["tenant"],
-                tracked["plan_cpu"],
-                tracked["plan_mem"]
-            )
+            if tracked.get("accounting_started", False):
+                scheduler.stop_active_usage(
+                    tracked["tenant"], tracked["plan_cpu"],
+                    tracked["plan_mem"], job_id=tracked["job_id"]
+                )
+                tracked["accounting_started"] = False
+            scheduler.release_reservation(tracked["job_id"])
+            st.session_state.node_checker.release(tracked["job_id"])
             st.session_state.released_jobs.add(tracked["job_id"])
 
     ready = sum(
@@ -398,6 +458,53 @@ try:
         c.metric("Completed Jobs", completed)
         d.metric("Failed Jobs", failed)
 
+        st.markdown("#### Live Kubernetes Execution")
+
+        pod_by_job = {}
+        for pod in pods:
+            for owner in (pod.metadata.owner_references or []):
+                if owner.kind == "Job":
+                    pod_by_job[owner.name] = pod
+
+        execution_rows = []
+
+        for job in jobs:
+            pod = pod_by_job.get(job.metadata.name)
+
+            if (job.status.succeeded or 0) > 0:
+                job_status = "COMPLETED"
+            elif (job.status.failed or 0) > 0:
+                job_status = "FAILED"
+            elif (job.status.active or 0) > 0:
+                job_status = "RUNNING"
+            else:
+                job_status = "PENDING"
+
+            execution_rows.append({
+                "Job ID": job.metadata.name,
+                "Pod": pod.metadata.name if pod else "Waiting for Pod",
+                "Execution Node": (
+                    pod.spec.node_name
+                    if pod and pod.spec.node_name else "Not assigned"
+                ),
+                "Pod Status": pod.status.phase if pod else "Not created",
+                "Job Status": job_status,
+                "Pod IP": (
+                    pod.status.pod_ip
+                    if pod and pod.status.pod_ip else "-"
+                )
+            })
+
+        if execution_rows:
+            st.dataframe(
+                execution_rows,
+                width="stretch",
+                hide_index=True
+            )
+        else:
+            st.info("No Kubernetes Jobs found.")
+
+
         with st.expander("View Kubernetes Job Details"):
             st.dataframe(
                 [{
@@ -418,6 +525,109 @@ try:
 
 except Exception as e:
     st.warning(f"Kubernetes connection unavailable: {e}")
+
+
+# -------------------- EXPERIMENT RESULTS --------------------
+
+st.write("")
+st.markdown("### Experiment Results")
+st.caption(
+    "Values below are read from result files in this repository. "
+    "No results are generated or estimated by the dashboard."
+)
+
+tab_a, tab_b, tab_c = st.tabs([
+    "Part A - dispatcher", "Part B - live Kubernetes", "Model validation"
+])
+
+with tab_a:
+    for label, path in (
+        ("Baseline comparison", "results/baseline_comparison.csv"),
+        ("Policy comparison (trace replay)",
+         "results/policy_comparison_trace_replay.csv"),
+    ):
+        source = Path(path)
+        if source.exists():
+            st.markdown(f"**{label}** (`{path}`)")
+            st.dataframe(
+                pd.read_csv(source), width="stretch", hide_index=True
+            )
+            if "trace replay" in label.lower():
+                st.caption(
+                    "Historical Part B trace-replay result. Produced by a "
+                    "script that is not in this repository; assumptions "
+                    "(deadlines, tenants, runtimes) are not documented. "
+                    "Shown for reference only and must not be pooled with "
+                    "the reconstruction in tab B."
+                )
+        else:
+            st.info(f"{label}: {path} not found")
+    summary_file = Path("summary.txt")
+    if summary_file.exists():
+        with st.expander("summary.txt"):
+            st.code(summary_file.read_text(encoding="utf-8"), language="text")
+
+with tab_b:
+    found_telemetry = False
+    for label, path in (
+        ("Run summary", "results/k8s_experiment_runs.csv"),
+        ("Job telemetry", "results/k8s_job_telemetry.csv"),
+        ("Scheduling delays", "validation/node_start_delay.csv"),
+        ("Fairness time series", "results/k8s_fairness_timeseries.csv"),
+        ("Retry events", "results/k8s_retry_telemetry.csv"),
+        ("Trace replay (reconstruction)",
+         "results/trace_replay_reconstruction.csv"),
+        ("Trace replay sensitivity",
+         "results/trace_replay_sensitivity.csv"),
+    ):
+        source = Path(path)
+        if source.exists() and source.stat().st_size > 0:
+            found_telemetry = True
+            st.markdown(f"**{label}** (`{path}`)")
+            st.dataframe(
+                pd.read_csv(source).tail(50),
+                width="stretch", hide_index=True
+            )
+            if label == "Trace replay (reconstruction)":
+                st.caption(
+                    "New reconstruction of the 102-job trace replay using "
+                    "genuinely measured Kubernetes calibration runtimes "
+                    "(validation/kubernetes_cpu_extended.csv). Tenant labels "
+                    "are derived from row parity and deadlines are derived "
+                    "(2.0 × learned P90), i.e. synthetic. This is a separate "
+                    "experiment from the historical trace replay in tab A; "
+                    "the two use different assumptions and must not be "
+                    "pooled or interpreted as the same result."
+                )
+    if not found_telemetry:
+        st.info(
+            "No live telemetry yet. Run "
+            "`python3 rfds_concurrent_dispatch.py --jobs 6` to collect it."
+        )
+
+with tab_c:
+    source = Path("validation/alibaba_holdout_metrics.csv")
+    if source.exists():
+        st.dataframe(
+            pd.read_csv(source), width="stretch", hide_index=True
+        )
+        st.caption(
+            "Held-out Alibaba trace metrics. The README documents that "
+            "these predictions did not transfer to local test jobs."
+        )
+    else:
+        st.info("Holdout metrics file not found.")
+
+    for label, path in (
+        ("Conformal calibration", "results/conformal_calibration.csv"),
+        ("Part A statistical tests", "results/statistical_tests.csv"),
+    ):
+        source = Path(path)
+        if source.exists() and source.stat().st_size > 0:
+            st.markdown(f"**{label}** (`{path}`)")
+            st.dataframe(
+                pd.read_csv(source), width="stretch", hide_index=True
+            )
 
 
 # -------------------- FOOTER --------------------

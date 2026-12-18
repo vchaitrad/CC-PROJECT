@@ -88,8 +88,11 @@ def main():
         )
     )
 
+    created = False
+    terminal = False
     try:
         batch.create_namespaced_job(namespace=NAMESPACE, body=body)
+        created = True
         print("Submitted:", JOB_NAME)
         print("Kubernetes requests:", f"{cpu}m CPU,", f"{memory_mi}Mi memory")
 
@@ -100,10 +103,12 @@ def main():
             )
 
             if current.status.succeeded:
+                terminal = True
                 print("Kubernetes result: COMPLETE")
                 return
 
             if current.status.failed:
+                terminal = True
                 print("Kubernetes result: FAILED")
                 print("Failure count:", current.status.failed)
                 return
@@ -117,10 +122,13 @@ def main():
         raise
 
     finally:
-        scheduler.release_usage(
-            job["tenant"], job["plan_cpu"], job["plan_mem"]
-        )
-        print("RFDS resource reservation released.")
+        # Never release while the Job may still be running: that would let
+        # a later decision overcommit the same capacity.
+        if terminal or not created:
+            scheduler.release_reservation(JOB_NAME)
+            print("RFDS resource reservation released.")
+        else:
+            print("RFDS reservation retained: Job still active or unknown.")
 
 
 if __name__ == "__main__":

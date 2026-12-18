@@ -1,0 +1,2 @@
+comparison,seed,jobs,work_units,deadline_base,marginal_threshold,default_dsr,marginal_dsr,no_admission_dsr,default_jain,marginal_jain,no_admission_jain,default_admitted,marginal_admitted,no_admission_admitted,default_deferred,marginal_deferred,no_admission_deferred,default_rejected,marginal_rejected,no_admission_rejected,default_mean_exec,marginal_mean_exec,no_admission_mean_exec
+admission_control_ablation,21,6,1000000,120,0.1,1.0,1.0,1.0,1.0,1.0,1.0,6,6,6,0,0,0,0,0,0,13.3333,13.5,13.0

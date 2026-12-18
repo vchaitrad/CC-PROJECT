@@ -12,7 +12,7 @@ The repository has two parts.
 | Part | What it is | Status |
 |---|---|---|
 | A. Scheduling experiments | A Python dispatcher submits real Kubernetes Jobs and compares ordering policies | Run; results in section 6 |
-| B. Extended prototype | Learned runtime quantiles, admission control, node capacity check, retry queue and a dashboard | Built and partly tested; see section 7 |
+| B. Extended prototype | Learned runtime quantiles, admission control, node capacity check, retry queue and a dashboard | Built, integrated and tested end-to-end on kind; see sections 7 and 12 |
 
 RFDS in Part A and Part B are **different ordering rules**, so their results must not be mixed.
 
@@ -327,6 +327,83 @@ Run from the repository root. If the `.joblib` models fail to load, use the scik
 
 ### Retry results
 ![Retry results](evidence/terminal/05-retry-results.png)
+
+---
+
+## 12. Implementation completion (18 December 2026)
+
+A follow-up pass completed the Part B integration on a real kind cluster.
+`IMPLEMENTATION.md` gives the equation-by-equation verification; the short
+version is below.
+
+| Item | What changed |
+|---|---|
+| Equations | Eq (3) rho and Eq (4) sigma are now computed from per-node start delays and reach admission; Eq (5) `rho + lambda * deficit` now orders the concurrent dispatcher's pending queue; Eq (6) still selects the minimum-residual node. |
+| Reservations | Job-scoped, idempotent reservations under a lock; atomic node reservation before Job creation; no tenant-total overcommit or duplicate release. |
+| Lifecycle | Fairness accounting starts at Running and stops at terminal; reservations release on confirmed terminal state or confirmed deletion, including interrupt and timeout paths. |
+| Inputs | Required fields, non-negative finite resources, positive deadlines/capacities and start delays are validated. |
+| Telemetry | Real PodScheduled delay, container execution time, Eq values, fairness time series and retry events are written to `results/` and `validation/` CSV files. Ablation mode (`cpu_only`, `marginal_risk`, `no_admission`, `default`) is recorded per job. |
+| Ablation flags | `--cpu-only` (Eq(6) uses CPU residual only), `--no-admission` (bypass scheduler.schedule()), `--marginal-risk-threshold` (DEFER when marginal risk exceeds threshold). Default behaviour unchanged when flags are absent. |
+| Dashboard | The submission form now uses Eq (3)-(6) and submits a node-bound Job; reservation leaks on failed submission are fixed; three tabs display actual result files. |
+| Tests | 12 new unit tests (`tests/test_rfds.py`) plus the earlier fairness/capacity/retry scripts; all pass. |
+| Statistics | `validation/statistical_tests.py` reproduces Part A statistics from raw logs. |
+| Reproducibility | `bash run_demo.sh` runs prerequisites, tests, model checks, a 6-job live experiment and retry validation without deleting existing data. |
+
+Observed in the reproducible demo (`run-20261218T091946Z-9785`): 6/6
+deadlines met, mean measured start delay 0.167 s, mean measured execution
+8.5 s, final weighted Jain index 0.9994; no reservation leaks. The retry run
+`retry-20261218T092037Z-e226` submitted 4 Jobs, completed 3, failed 1 on
+purpose and admitted 2 on retry with nothing left pending. These are small,
+synthetic runs and are not evidence of statistical significance.
+
+Four items were then implemented in small tested stages (see
+`IMPLEMENTATION.md` section 7):
+
+* **102-job trace replay** — `validation/trace_replay.py` is a new,
+  documented reconstruction using the 102 measured calibration jobs. Under
+  its stated synthetic deadlines/tenants it gives RFDS 61 misses vs 65 for
+  FCFS/EDF/LST. It does **not** reproduce the historical CSV (RFDS 83
+  misses); both results are retained and must not be pooled.
+* **Conformal calibration** — split-conformal Eq(4) bounds with finite-sample
+  correction; held-out trace coverage 0.4937 / 0.7959 / 0.8967 for targets
+  0.50 / 0.80 / 0.90. Valid on trace data only.
+* **Marginal-risk admission** — DEFER when the extra miss probability
+  imposed on admitted jobs exceeds a threshold. On a tight workload, a
+  0.0002 threshold deferred 4 of 6 jobs (2 submitted, 2 met); a 0.1
+  threshold never fired. This demonstrates the mechanism and its cost, not
+  an improvement.
+* **Ablation experiments** — `validation/run_ablation_cpu_mem.py` compares
+  CPU-only vs CPU-plus-memory Eq.(6) placement; `validation/run_ablation_admission.py`
+  compares default vs marginal-risk vs no-admission admission control. Both
+  use identical workloads and seeds. On the tested loose 6-job workload,
+  all variants met 6/6 deadlines with DSR 1.0 and Jain 1.0 — differences
+  only appear under tight capacity/deadline conditions.
+* **Monitoring** — `monitoring/deploy_monitoring.sh` deploys Prometheus and
+  Grafana to the Kind cluster; `validation/prometheus_metrics.py` exposes
+  RFDS scheduling metrics (jobs submitted/completed/failed/deferred/rejected,
+  deadline hits/misses, scheduling latency, execution time, reservation CPU/memory).
+  The dispatcher exposes metrics via `--metrics-port`. Prometheus is configured
+  to scrape the dispatcher at `rfds-dispatcher.monitoring.svc.cluster.local:9091`.
+  Note: Kind cluster pods cannot reach the WSL2 host directly, so end-to-end
+  scraping requires the dispatcher to run as an in-cluster pod.
+
+The full suite is now 28 unit tests plus the older checks, all passing.
+Still open: the original trace-replay script, local predictor calibration
+(Task 6), and the predictor's failure to transfer to local jobs.
+`IMPLEMENTATION.md` section 10 contains the prioritized plan with files,
+stages and honest status labels. No hard deadline guarantee is claimed.
+
+**Eq. (5) implementation note:** the concurrent dispatcher ranks jobs with
+`priority_score = rho_i + lambda * fairness_deficit_u` (highest score first),
+where `rho_i` is the empirical Eq.(3) miss probability and `fairness_deficit_u`
+is the normalized target-minus-actual service share. This differs from the
+priority formula stated in report §8
+(`urgency = min(1, P90/slack)`; `score = 0.5 × fairness + 0.5 × (1 − urgency)`;
+lowest score first). The implementation was **not** changed to match report
+§8 because the original research design does not unambiguously specify which
+formula is intended. The discrepancy requires confirmation against the
+research design before either formula is adopted as authoritative. No claim
+is made that the implementation is equivalent to the report formula.
 
 ---
 

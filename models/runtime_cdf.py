@@ -1,4 +1,5 @@
 import csv
+import math
 from pathlib import Path
 
 import numpy as np
@@ -106,9 +107,30 @@ class RuntimeResidualCDF:
         residual = float(np.quantile(values, tau))
         return float(p50 * np.exp(residual))
 
+    def conformal_level(self, tau, n):
+        """Split-conformal finite-sample quantile level.
+
+        For target coverage tau = 1 - alpha, the corrected empirical level
+        is ceil((n + 1) * tau) / n, capped at 1.0.
+        """
+        tau = float(tau)
+        n = int(n)
+        if not 0 < tau < 1:
+            raise ValueError("tau must be between 0 and 1")
+        if n < 1:
+            raise ValueError("Calibration set must not be empty")
+        return min(1.0, math.ceil((n + 1) * tau) / n)
+
+    def conformal_quantile(self, tau, p50, task_type=None):
+        """Conformal upper runtime bound at target coverage tau."""
+        values = self._distribution(task_type)
+        level = self.conformal_level(tau, len(values))
+        residual = float(np.quantile(values, level, method="higher"))
+        return float(p50 * np.exp(residual)), level
+
     def node_metrics(
         self, deadline, now, p50, task_type,
-        feasible_nodes, tau=0.90
+        feasible_nodes, tau=0.90, conformal=False
     ):
         """
         Eq. (3): rho_i = min_n [1 - F_i(d_i - now - start_delay_n)]
@@ -120,7 +142,17 @@ class RuntimeResidualCDF:
                 "with an explicit start_delay."
             )
 
-        q_tau = self.quantile(tau, p50, task_type)
+        deadline = float(deadline)
+        now = float(now)
+        if not (math.isfinite(deadline) and deadline > 0):
+            raise ValueError("deadline must be positive and finite")
+        if not (math.isfinite(now) and now >= 0):
+            raise ValueError("now must be non-negative and finite")
+
+        if conformal:
+            q_tau, _ = self.conformal_quantile(tau, p50, task_type)
+        else:
+            q_tau = self.quantile(tau, p50, task_type)
         results = []
 
         for node in feasible_nodes:
@@ -130,9 +162,12 @@ class RuntimeResidualCDF:
                 )
 
             delay = float(node["start_delay"])
-            available_runtime = (
-                float(deadline) - float(now) - delay
-            )
+            if not (math.isfinite(delay) and delay >= 0):
+                raise ValueError(
+                    "start_delay must be non-negative and finite"
+                )
+
+            available_runtime = deadline - now - delay
 
             probability = 1.0 - self.cdf(
                 available_runtime, p50, task_type

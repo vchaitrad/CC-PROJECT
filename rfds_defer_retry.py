@@ -23,9 +23,7 @@ print("Initial deferred:", len(deferred_ids))
 # Simulate completion of admitted jobs.
 for job in admitted:
     original = next(j for j in jobs if j["job_id"] == job["job_id"])
-    scheduler.release_usage(
-        original["tenant"], original["plan_cpu"], original["plan_mem"]
-    )
+    scheduler.release_reservation(original["job_id"])
 
 retry_jobs = [j for j in jobs if j["job_id"] in deferred_ids]
 retry_results, retry_admitted = scheduler.schedule(retry_jobs)
@@ -37,8 +35,6 @@ print("Retry decisions:", {
 
 for job in retry_admitted:
     original = next(j for j in retry_jobs if j["job_id"] == job["job_id"])
-    scheduler.release_usage(
-        original["tenant"], original["plan_cpu"], original["plan_mem"]
-    )
+    scheduler.release_reservation(original["job_id"])
 
 print("Final tenant usage:", scheduler.tenant_usage)

@@ -1,8 +1,15 @@
+# Python environments and caches
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
+.pytest_cache/
+
+# Secrets and local configuration
 .env
 .streamlit/secrets.toml
+
+# Logs and OS files
 *.log
 .DS_Store
 
@@ -14,3 +21,19 @@ data/runtime_training.csv
 # Local backups
 *.bak
 *.pre_units_backup
+*.backup
+*.backup_*
+*.phase2_backup
+*.phase2_pre_node_binding
+*.before_live_execution
+*.ui_backup
+*.pre_*
+*.bak-*
+backups/
+reports/backups_original/
+
+# Temporary files
+*.tmp
+
+# Generated Kubernetes binary
+/k8s_plugin/rfds-scheduler

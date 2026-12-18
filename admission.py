@@ -26,8 +26,13 @@ class AdmissionController:
         requested_cpu, requested_mem,
         available_cpu, available_mem,
         slack_override=None, risk_probability=None,
-        quantile_runtime=None
+        quantile_runtime=None,
+        marginal_risk=None, marginal_threshold=None
     ):
+        if marginal_threshold is not None:
+            threshold = float(marginal_threshold)
+            if not 0 <= threshold <= 1:
+                raise ValueError("Marginal risk threshold must be in [0, 1].")
         available_runtime = (
             float(deadline) - float(now)
             if slack_override is None
@@ -82,6 +87,18 @@ class AdmissionController:
         ):
             return AdmissionResult(
                 "DEFER", "Insufficient resources", risk,
+                eq4_slack
+            )
+
+        # Marginal-risk admission: a candidate is deferred when the extra
+        # miss probability it imposes on already admitted work is too high.
+        if (
+            marginal_threshold is not None
+            and marginal_risk is not None
+            and float(marginal_risk) > threshold
+        ):
+            return AdmissionResult(
+                "DEFER", "Marginal risk exceeds threshold", risk,
                 eq4_slack
             )
 

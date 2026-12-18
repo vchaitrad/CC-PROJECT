@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/kubernetes/pkg/scheduler/framework"
+)
+
+// RFDSPluginName is the name of the RFDS scheduler plugin.
+const RFDSPluginName = "rfds-scheduler"
+
+// RFDSPlugin implements the Kubernetes Scheduler Framework Filter and Score
+// extension points for RFDS (Risk-Aware Fair Deadline Scheduler).
+//
+// Filter: checks if a node has enough free CPU and memory for the pod's
+//         resource requests (Eq. 6 feasibility).
+// Score:  ranks nodes by minimum residual CPU-memory imbalance (Eq. 6 score).
+type RFDSPlugin struct {
+	handle framework.Handle
+}
+
+// Name returns the plugin name.
+func (pl *RFDSPlugin) Name() string {
+	return RFDSPluginName
+}
+
+// Filter checks if a node has enough free resources for the pod.
+func (pl *RFDSPlugin) Filter(ctx context.Context, state *framework.CycleState, p *v1.Pod, nodeName string) *framework.Status {
+	nodeInfo, err := pl.handle.GetNodeInfo(ctx, nodeName)
+	if err != nil {
+		return framework.NewStatus(framework.Error, fmt.Sprintf("getting node info: %v", err))
+	}
+
+	req := resourceRequest(p)
+	if req.milliCPU > nodeInfo.Allocatable.MilliCPU() {
+		return framework.NewStatus(framework.Unschedulable, fmt.Sprintf(
+			"insufficient CPU: need %dm, have %dm", req.milliCPU, nodeInfo.Allocatable.MilliCPU()))
+	}
+	if req.memoryMi > nodeInfo.Allocatable.Memory().MilliValue()/1024/1024 {
+		return framework.NewStatus(framework.Unschedulable, fmt.Sprintf(
+			"insufficient memory: need %dMi, have %dMi", req.mi, nodeInfo.Allocatable.Memory().MilliValue()/1024/1024))
+	}
+
+	return framework.NewStatus(framework.Success, "")
+}
+
+// Score ranks nodes by Eq. (6) score:
+//   score = (cpu_free - req_cpu) / cpu_total - (mem_free - req_mem) / mem_total
+// Lower score = better (less residual imbalance).
+func (pl *RFDSPlugin) Score(ctx context.Context, state *framework.CycleState, p *v1.Pod, nodeName string) (int64, *framework.Status) {
+	nodeInfo, err := pl.handle.GetNodeInfo(ctx, nodeName)
+	if err != nil {
+		return 0, framework.NewStatus(framework.Error, fmt.Sprintf("getting node info: %v", err))
+	}
+
+	req := resourceRequest(p)
+	cpuFree := nodeInfo.Allocatable.MilliCPU() - nodeInfo.Requested.MilliCPU()
+	memFree := nodeInfo.Allocatable.Memory().MilliValue()/1024/1024 - nodeInfo.Requested.Memory().MilliValue()/1024/1024
+
+	cpuResidual := float64(cpuFree-int64(req.milliCPU)) / float64(nodeInfo.Allocatable.MilliCPU())
+	memResidual := float64(memFree-int64(req.mi)) / float64(nodeInfo.Allocatable.Memory().MilliValue()/1024/1024)
+
+	// Scale to int64 for scheduler (multiply by 10000 for precision)
+	score := int64((cpuResidual - memResidual) * 10000)
+	return score, framework.NewStatus(framework.Success, "")
+}
+
+// ScoreExtensions returns nil (no score normalization).
+func (pl *RFDSPlugin) ScoreExtensions() framework.ScoreExtensions {
+	return nil
+}
+
+// resourceRequest extracts the total CPU (millicores) and memory (MiB) requests
+// from a pod's containers.
+func resourceRequest(p *v1.Pod) (milliCPU int64, mi int64) {
+	for _, c := range p.Spec.Containers {
+		req := c.Resources.Requests
+		if cpu, ok := req.Cpu().AsInt64(); ok {
+			milliCPU += cpu * 1000 // convert cores to millicores
+		}
+		if mem, ok := req.Memory().AsInt64(); ok {
+			mi += mem / 1024 / 1024 // convert bytes to MiB
+		}
+	}
+	for _, c := range p.Spec.InitContainers {
+		req := c.Resources.Requests
+		if cpu, ok := req.Cpu().AsInt64(); ok {
+			if cpu*1000 > milliCPU {
+				milliCPU = cpu * 1000
+			}
+		}
+		if mem, ok := req.Memory().AsInt64(); ok {
+			if mem/1024/1024 > mi {
+				mi = mem / 1024 / 1024
+			}
+		}
+	}
+	return milliCPU, mi
+}
+
+// NewRFDSPlugin creates a new RFDSPlugin instance.
+func NewRFDSPlugin(handle framework.Handle, _ runtime.Object) (framework.Plugin, error) {
+	return &RFDSPlugin{handle: handle}, nil
+}

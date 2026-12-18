@@ -1,0 +1,9 @@
+Trace-replay reconstruction (new script, not the historical one)
+workload source: validation/kubernetes_cpu_extended.csv (102 measured jobs)
+slack factor for derived deadlines: 2.0
+nodes: 4 x 1000m CPU / 2048Mi
+tenant labels: derived from row parity (synthetic)
+runtime estimates: learned P90 from AlibabaQuantilePredictor
+placement: Eq(6) minimum residual for all policies (ordering only differs)
+arrivals: all zero (batch replay); non-preemptive; no retries
+This is one deterministic run; it is not a statistical comparison.

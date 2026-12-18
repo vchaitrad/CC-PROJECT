@@ -1,0 +1,29 @@
+Task 5: Statistical evaluation across seeds (SIMULATION)
+============================================================
+
+Policies: fcfs, edf, lst, rfds, nofair, nofeas, risk
+Seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+Jobs per seed: 12
+Mode: In-memory simulation (no Kubernetes Jobs submitted)
+Timestamp: 2026-12-18T15:33:32.371413+00:00
+
+Per-policy summary across seeds:
+
+fcfs    seeds=10 jobs=120 met=67/120 DSR=0.558 CI[0.458,0.650] Jain=0.985 CI[0.970,0.996] mean_completion=87.37s CI[79.75,94.96] misses=53
+edf     seeds=10 jobs=120 met=69/120 DSR=0.575 CI[0.450,0.692] Jain=0.933 CI[0.886,0.973] mean_completion=85.37s CI[77.85,93.10] misses=51
+lst     seeds=10 jobs=120 met=63/120 DSR=0.525 CI[0.400,0.642] Jain=0.940 CI[0.875,0.989] mean_completion=86.39s CI[78.64,94.34] misses=57
+rfds    seeds=10 jobs=120 met=77/120 DSR=0.642 CI[0.567,0.717] Jain=0.962 CI[0.939,0.982] mean_completion=85.44s CI[78.37,92.38] misses=43
+nofair  seeds=10 jobs=120 met=82/120 DSR=0.683 CI[0.633,0.742] Jain=0.951 CI[0.897,0.994] mean_completion=85.26s CI[78.17,92.23] misses=38
+nofeas  seeds=10 jobs=120 met=67/120 DSR=0.558 CI[0.442,0.675] Jain=0.963 CI[0.929,0.986] mean_completion=85.53s CI[78.17,92.95] misses=53
+risk    seeds=10 jobs=120 met=80/120 DSR=0.667 CI[0.617,0.708] Jain=0.958 CI[0.932,0.982] mean_completion=85.99s CI[78.92,92.92] misses=40
+
+RFDS vs baseline (paired Wilcoxon + job-level McNemar + Holm):
+
+rfds_vs_fcfs   Wilcoxon(2s)=0.0156 McNemar=0.0872 Holm=0.3486 (b=19, c=9)
+rfds_vs_edf    Wilcoxon(2s)=0.2188 McNemar=0.1686 Holm=0.5059 (b=17, c=9)
+rfds_vs_lst    Wilcoxon(2s)=0.0234 McNemar=0.0161 Holm=0.0806 (b=22, c=8)
+rfds_vs_nofair Wilcoxon(2s)=0.0625 McNemar=0.3323 Holm=0.6646 (b=6, c=11)
+rfds_vs_nofeas Wilcoxon(2s)=0.0312 McNemar=0.0020 Holm=0.0117 (b=10, c=0)
+rfds_vs_risk   Wilcoxon(2s)=0.3125 McNemar=0.6291 Holm=0.6646 (b=7, c=10)
+
+Interpretation: simulation results reflect the scheduling-logic behavior of RFDS and baselines under identical synthetic workloads. They are not real Kubernetes measurements. The original five-seed real-K8s results are preserved in results/statistical_tests.csv.

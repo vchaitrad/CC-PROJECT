@@ -1,0 +1,21 @@
+Part A statistical analysis (raw logs, no simulated data)
+
+Policy summary:
+edf     26/60  DSR=0.433 Jain=0.973
+fcfs    25/60  DSR=0.417 Jain=0.982
+lst     27/60  DSR=0.450 Jain=0.963
+nofair  32/60  DSR=0.533 Jain=0.985
+nofeas  30/60  DSR=0.500 Jain=0.995
+rfds    34/60  DSR=0.567 Jain=0.997
+risk    33/60  DSR=0.550 Jain=0.999
+
+RFDS vs baseline (per-seed Wilcoxon, job-level McNemar):
+rfds_vs_fcfs   Wilcoxon p(2-sided)=0.1250 | McNemar p=0.0051 | Holm p=0.0255
+rfds_vs_edf    Wilcoxon p(2-sided)=0.1250 | McNemar p=0.0037 | Holm p=0.0223
+rfds_vs_lst    Wilcoxon p(2-sided)=0.1250 | McNemar p=0.0243 | Holm p=0.0972
+rfds_vs_risk   Wilcoxon p(2-sided)=0.8750 | McNemar p=0.8450 | Holm p=1.0000
+rfds_vs_nofair Wilcoxon p(2-sided)=1.0000 | McNemar p=0.5034 | Holm p=1.0000
+rfds_vs_nofeas Wilcoxon p(2-sided)=0.3750 | McNemar p=0.0386 | Holm p=0.1157
+
+Interpretation: with five seeds these tests have low power; a non-significant result does not prove the policies are equivalent.
+Method note: exact two-sided Wilcoxon and exact binomial McNemar with Holm correction are computed here. The project report quotes a different Holm-adjusted McNemar value (0.17); that earlier calculation was not reproducible from the files in this repository, so both figures are reported rather than silently reconciled.

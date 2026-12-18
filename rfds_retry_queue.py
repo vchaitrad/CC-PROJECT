@@ -43,9 +43,7 @@ while pending or active:
         job_id = next(iter(active))
         job = active.pop(job_id)
 
-        scheduler.release_usage(
-            job["tenant"], job["plan_cpu"], job["plan_mem"]
-        )
+        scheduler.release_reservation(job["job_id"])
         completed.append(job_id)
         print("COMPLETED:", job_id)
 

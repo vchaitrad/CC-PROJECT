@@ -1,0 +1,70 @@
+---
+# ServiceAccount for the RFDS scheduler
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rfds-scheduler
+  namespace: kube-system
+
+---
+# ClusterRole for the scheduler (needs to read nodes, pods, and bind pods)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rfds-scheduler
+rules:
+- apiGroups: [""]
+  resources: ["nodes", "pods", "pods/binding", "events"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "watch"]
+
+---
+# ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rfds-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rfds-scheduler
+subjects:
+- kind: ServiceAccount
+  name: rfds-scheduler
+  namespace: kube-system
+
+---
+# Deployment for the RFDS scheduler
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rfds-scheduler
+  namespace: kube-system
+  labels:
+    component: rfds-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      component: rfds-scheduler
+  template:
+    metadata:
+      labels:
+        component: rfds-scheduler
+    spec:
+      serviceAccountName: rfds-scheduler
+      containers:
+      - name: rfds-scheduler
+        image: rfds-scheduler:local
+        imagePullPolicy: Never
+        command: ["/rfds-scheduler"]
+        args: ["--scheduler-name=rfds-scheduler"]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
